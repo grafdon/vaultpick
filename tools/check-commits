@@ -1,0 +1,24 @@
+#!/bin/sh
+# Check that the commits in a range follow Conventional Commits (see
+# CONTRIBUTING.md), so that tools/release can work out the next version.
+#   tools/check-commits RANGE      e.g. origin/main..HEAD
+set -eu
+[ $# -eq 1 ] || {
+	echo 'usage: tools/check-commits RANGE' >&2
+	exit 2
+}
+types='feat|fix|docs|test|ci|refactor|perf|build|chore|revert'
+bad=0
+for commit in $(git rev-list --no-merges "$1"); do
+	subject=$(git log -1 --format=%s "$commit")
+	short=$(git rev-parse --short "$commit")
+	if ! printf '%s\n' "$subject" | grep -Eq "^($types)(\([a-z0-9/,.-]+\))?!?: [^ ]"; then
+		printf '%s  not <type>(<scope>): <summary>: %s\n' "$short" "$subject" >&2
+		bad=1
+	elif [ "$(printf '%s' "$subject" | wc -m | tr -d ' ')" -gt 72 ]; then
+		printf '%s  longer than 72 characters: %s\n' "$short" "$subject" >&2
+		bad=1
+	fi
+done
+[ "$bad" -eq 0 ] || echo 'See "Commit messages" in CONTRIBUTING.md.' >&2
+exit "$bad"
