@@ -268,7 +268,7 @@ Known limits:
 - Packages, so that installing and updating is one command: AUR first, then
   a Homebrew tap, later Debian/Ubuntu.
 
-Ideas and pull requests are welcome.
+Ideas and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Development
 
