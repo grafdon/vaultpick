@@ -59,11 +59,32 @@ BREAKING CHANGE: -s no longer prints the entry; use rbw get --full.
 Pull requests are squash-merged, so the title of a pull request follows the
 same rules.
 
-## Releases
+## Versions and releases
 
-1. Set `version=` in `vaultpick` and commit it as `chore(release): X.Y.Z`.
-2. Wait for CI, then push a signed tag: `git tag -s -m "vaultpick X.Y.Z" vX.Y.Z`.
-3. The release workflow attaches `vaultpick`, `SHA256SUMS` and the
-   attestation. The release notes are written by hand, sorted by the commit
-   types since the last release: `feat` under "New", `fix` under "Fixed",
-   breaking changes under "Changed".
+vaultpick follows [Semantic Versioning](https://semver.org/). The next version
+comes from the commit messages since the last tag:
+
+| Commits since the last release              | 1.0.0 and later | before 1.0.0 |
+| ------------------------------------------- | --------------- | ------------ |
+| a breaking change (`!` or `BREAKING CHANGE:`) | major           | minor        |
+| `feat`                                      | minor           | minor        |
+| `fix`, `perf`                               | patch           | patch        |
+| only `docs`, `test`, `ci`, `refactor`, `build`, `chore` | no release |  no release |
+
+The commits workflow checks every commit on `main` and in pull requests with
+`tools/check-commits`; run it yourself with
+`tools/check-commits origin/main..HEAD`.
+
+To make a release:
+
+1. `make release` shows the next version and the release notes.
+2. `tools/release --apply` runs `make check`, sets `version=` in `vaultpick`,
+   commits `chore(release): X.Y.Z` and makes the signed tag `vX.Y.Z`. Nothing
+   is pushed yet.
+3. Push both: `git push origin main vX.Y.Z`.
+4. The release workflow publishes `vaultpick`, `SHA256SUMS` and the
+   attestation. The notes are made from the commits since the previous tag:
+   breaking changes under "Changed" (with the text of their footer), `feat`
+   under "New", `fix` and `perf` under "Fixed". Other types are left out, so
+   write the summaries of `feat` and `fix` commits for people who use
+   vaultpick.
