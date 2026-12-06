@@ -1,0 +1,24 @@
+#!/bin/sh
+# Make the screenshots in docs/ from the demo vault: nothing real is read.
+# macOS only (the renderer uses CoreText); needs fzf, jq, python3, swift and
+# the font JetBrains Mono.   tools/screenshots/make [scenario ...]
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+docs="$here/../../docs"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+[ $# -gt 0 ] || set -- copy mocha show
+for scenario in "$@"; do
+	case "$scenario" in
+	copy) png=demo.png ;;
+	mocha) png=demo-mocha.png ;;
+	show) png=demo-show.png ;;
+	*)
+		echo "unknown scenario '$scenario' (copy, mocha, show)" >&2
+		exit 1
+		;;
+	esac
+	python3 "$here/capture.py" "$tmp/$scenario.json" "$scenario" >/dev/null
+	swift "$here/render.swift" "$tmp/$scenario.json" "$docs/$png" >/dev/null
+	echo "docs/$png"
+done

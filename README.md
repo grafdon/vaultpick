@@ -276,6 +276,7 @@ Ideas and pull requests are welcome.
 make test     # unit tests in every POSIX shell found, then the fzf UI in a pty
 make lint     # shellcheck
 tests/demo    # run vaultpick against a demo vault; nothing real is touched
+make screenshots   # the images in docs/, from the demo vault (macOS only)
 ```
 
 The tests replace rbw, the clipboard tools and the programs that open web
