@@ -6,6 +6,8 @@ on:
     paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
     paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  # to run the tests by hand, e.g. after a push that path filters skipped
+  workflow_dispatch:
 
 permissions:
   contents: read
