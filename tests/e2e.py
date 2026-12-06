@@ -37,6 +37,8 @@ class Session:
     def __init__(self, tmp, args=(), env=None, cols=140, rows=40):
         self.clip = os.path.join(tmp, "clipboard")
         open(self.clip, "w").close()
+        self.rbw_log = os.path.join(tmp, "rbw.log")
+        open(self.rbw_log, "w").close()
         self.opened = os.path.join(tmp, "opened")
         open(self.opened, "w").close()
         full_env = {
@@ -47,6 +49,7 @@ class Session:
             "XDG_CONFIG_HOME": os.path.join(tmp, "config"),
             "STUB_CLIP": self.clip,
             "STUB_OPEN": self.opened,
+            "RBW_STUB_LOG": os.path.join(tmp, "rbw.log"),
             "WAYLAND_DISPLAY": "test",
             "TERM": "xterm-256color",
             "LANG": "C.UTF-8",
@@ -76,6 +79,10 @@ class Session:
                 return False
             if not data:
                 return False
+            # fzf asks where the cursor is (older versions wait for the
+            # answer); a real terminal replies, so this one does too.
+            if b"\x1b[6n" in data:
+                os.write(self.fd, b"\x1b[1;1R")
             self.output += data.decode("utf-8", "replace")
         return True
 
@@ -182,7 +189,18 @@ def open_and_sync(tmp):
     assert "https://github.com/login" in opened, f"opened: {opened!r}"
     s.send("\x12")  # ctrl-r
     s.wait_for("up to date", "status line after ctrl-r")
-    s.wait_for("octo-demo", "the list is back")
+    # fzf does not redraw lines that did not change, so the reload is
+    # checked in rbw's log, and by using the reloaded list.
+    end = time.time() + TIMEOUT
+    while time.time() < end:
+        calls = open(s.rbw_log).read().split("\n")
+        if "sync" in calls and sum(c.startswith("list") for c in calls) >= 2:
+            break
+        s.read(0.1)
+    else:
+        raise AssertionError(f"no sync and reload; rbw calls: {calls}")
+    s.send("\r")
+    s.wait_clip("demo-pw-github", "the reloaded list still copies")
     s.send("\x1b")
     assert s.finish() == 0, f"esc should exit 0, got {s.status}"
 
