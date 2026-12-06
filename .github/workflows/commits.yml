@@ -1,0 +1,39 @@
+name: commits
+
+# Commit messages follow Conventional Commits (CONTRIBUTING.md), because
+# tools/release works out the next version and the release notes from them.
+# Unlike ci.yml this also runs for changes to Markdown files only.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check the commit messages
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # A pull request: its commits. A push: the new commits, or only the
+          # last one if the old head is gone (a new branch or a force push).
+          if [ -n "$BASE" ]; then
+            from=$BASE
+          elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            from=$BEFORE
+          else
+            from=$HEAD^
+          fi
+          tools/check-commits "$from..$HEAD"
