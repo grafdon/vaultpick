@@ -15,22 +15,41 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          # The oldest fzf vaultpick supports, and the newest
+          - os: ubuntu-latest
+            fzf: 0.63.0
+          - os: ubuntu-latest
+            fzf: latest
+          - os: macos-latest
+            fzf: homebrew
+    name: test (${{ matrix.os }}, fzf ${{ matrix.fzf }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ github.token }}
+          FZF_VERSION: ${{ matrix.fzf }}
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q jq shellcheck dash busybox
-          # the packaged fzf is too old
-          gh release download --repo junegunn/fzf --pattern '*linux_amd64.tar.gz' --output fzf.tar.gz
-          sudo tar -xzf fzf.tar.gz -C /usr/local/bin fzf
-          rm fzf.tar.gz
+          sudo apt-get install -y -q jq shellcheck dash busybox zsh fish
+          # The packaged fzf is too old. The download is checked against the
+          # checksums published with the same release.
+          if [ "$FZF_VERSION" = latest ]; then
+            tag=$(gh release view --repo junegunn/fzf --json tagName --jq .tagName)
+          else
+            tag="v$FZF_VERSION"
+          fi
+          cd "$RUNNER_TEMP"
+          gh release download "$tag" --repo junegunn/fzf --pattern '*linux_amd64.tar.gz' --pattern '*checksums.txt'
+          sha256sum -c --ignore-missing ./*checksums.txt
+          sudo tar -xzf ./*linux_amd64.tar.gz -C /usr/local/bin fzf
 
       - name: Install tools (macOS)
         if: runner.os == 'macOS'
