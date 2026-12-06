@@ -163,6 +163,11 @@ enter copies the main value: the note, the card number, the name or the
 public key. The columns follow the width of the terminal; what does not fit
 is cut off on screen but can still be searched.
 
+`ctrl-s` shows the whole entry in the details pane, custom fields and notes
+included; moving on hides it again:
+
+![vaultpick with ctrl-s: the whole GitHub entry in the details pane](docs/demo-show.png)
+
 `ctrl-l` opens the first `http` or `https` address of the entry; an address
 without a scheme, such as `example.com/login`, is opened with `https`.
 
@@ -199,9 +204,10 @@ Everything is set through environment variables.
   the rest for dark ones.
 - [`NO_COLOR`](https://no-color.org) turns colour off, whatever the theme.
 
-The `mocha` theme, searching for every entry with a TOTP code:
+The `mocha` theme, searching for every entry with a TOTP code; the status
+line says how long the copied code is valid:
 
-![vaultpick with the mocha theme and the query "totp"](docs/demo-mocha.png)
+![vaultpick with the mocha theme, the query "totp" and a copied TOTP code](docs/demo-mocha.png)
 
 ## Platforms
 
