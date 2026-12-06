@@ -45,6 +45,25 @@ chmod +x ~/.local/bin/vaultpick
 
 Updating is the same three lines. To remove vaultpick, delete the file.
 
+<details>
+<summary>Check the download</summary>
+
+Every release carries a `SHA256SUMS` file and a signed attestation that the
+file was built by this repository's release workflow from the tagged commit.
+
+```sh
+cd ~/.local/bin
+curl -fsSLO https://github.com/grafdon/vaultpick/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS        # macOS: shasum -a 256 -c SHA256SUMS
+rm SHA256SUMS
+gh attestation verify vaultpick --repo grafdon/vaultpick   # needs the GitHub CLI
+```
+
+The checksum catches a broken download; the attestation also proves where
+the file comes from.
+
+</details>
+
 ### 2. Install the tools it builds on
 
 | System | Command |
