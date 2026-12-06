@@ -23,6 +23,14 @@ wl-copy)
 	;;
 wl-paste | pbpaste | termux-clipboard-get) cat "$clip" ;;
 pbcopy | clip.exe) write "$@" ;;
+osascript)
+	# Only the concealed write of vaultpick: the script goes through -e.
+	[ -z "${STUB_OSA_FAIL:-}" ] || exit 1
+	case "$args" in
+	*ConcealedType*) cat >"$clip" && echo 'osascript concealed' >"$clip.flags" ;;
+	*) exit 1 ;;
+	esac
+	;;
 termux-clipboard-set)
 	if [ $# -gt 0 ]; then printf '%s' "$1" >"$clip"; else write; fi
 	;;

@@ -14,7 +14,7 @@ fi
 case "$cmd" in
 unlock) [ -z "${RBW_STUB_UNLOCK_FAIL:-}" ] || exit 1 ;;
 unlocked) [ -z "${RBW_STUB_LOCKED:-}" ] || exit 1 ;;
-sync) ;;
+sync) [ -z "${RBW_STUB_SYNC_FAIL:-}" ] || exit 1 ;;
 --version) echo "rbw ${RBW_STUB_VERSION:-1.15.0}" ;;
 config)
 	if [ -n "${RBW_STUB_CONFIG:-}" ]; then
@@ -24,8 +24,9 @@ config)
 	fi
 	;;
 list)
-	jq '[.[] | {id, name, user: (.data.username // ""), folder: (.folder // ""),
-		uris: [.data.uris[]?.uri], type: "Login"}]' "$vault"
+	jq '[.[] | {id, name, user: (.data.username? // ""), folder: (.folder // ""),
+		uris: [.data.uris[]?.uri],
+		type: (if .data == null then "Note" elif (.data | has("number")) then "Card" else "Login" end)}]' "$vault"
 	;;
 code)
 	[ "${1:-}" != --clipboard ] || exit 0

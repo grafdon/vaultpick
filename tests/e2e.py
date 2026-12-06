@@ -37,6 +37,8 @@ class Session:
     def __init__(self, tmp, args=(), env=None, cols=140, rows=40):
         self.clip = os.path.join(tmp, "clipboard")
         open(self.clip, "w").close()
+        self.opened = os.path.join(tmp, "opened")
+        open(self.opened, "w").close()
         full_env = {
             "PATH": os.path.join(ROOT, "tests", "stubs") + os.pathsep + os.environ["PATH"],
             "HOME": os.path.join(tmp, "home"),
@@ -44,6 +46,7 @@ class Session:
             "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
             "XDG_CONFIG_HOME": os.path.join(tmp, "config"),
             "STUB_CLIP": self.clip,
+            "STUB_OPEN": self.opened,
             "WAYLAND_DISPLAY": "test",
             "TERM": "xterm-256color",
             "LANG": "C.UTF-8",
@@ -143,12 +146,45 @@ def copy_keeps_list_open(tmp):
     assert history == [ID % 1], f"history is {history}"
 
 
-def show_prints_entry(tmp):
-    s = Session(tmp, ["nas"])
-    s.wait_for("jane", "list")
+def show_until_moving_on(tmp):
+    s = Session(tmp, ["git"])
+    s.wait_for("gitlab.com", "list")
     s.send("\x13")  # ctrl-s
-    s.wait_for("Username: jane", "ctrl-s prints the entry")
-    assert s.finish() == 0, f"show should exit 0, got {s.status}"
+    s.wait_for("demo-pw-github", "ctrl-s shows the whole entry")
+    s.wait_for("recovery code", "custom fields are shown")
+    s.send("\x0e")  # ctrl-n: the next entry
+    s.wait_for("gitlab.com/users/sign_in", "moving on shows the preview of the next entry")
+    s.read(1)
+    assert "demo-pw-gitlab" not in s.output, "the next entry was shown in full"
+    s.send("\x1b")
+    assert s.finish() == 0, f"esc should exit 0, got {s.status}"
+
+
+def custom_field(tmp):
+    s = Session(tmp, ["github"])
+    s.wait_for("octo-demo", "list")
+    s.send("\x06")  # ctrl-f
+    s.wait_for("account id", "ctrl-f lists the custom fields")
+    s.send("\r")
+    s.wait_clip("demo-recovery-1234", "enter copies the field")
+    s.wait_for("FIELD", "status line")
+    assert "demo-recovery" not in s.output, "the field value showed up on screen"
+    s.send("\x1b")
+    assert s.finish() == 0, f"esc should exit 0, got {s.status}"
+
+
+def open_and_sync(tmp):
+    s = Session(tmp, ["github"])
+    s.wait_for("octo-demo", "list")
+    s.send("\x0c")  # ctrl-l
+    s.wait_for("OPEN", "status line after ctrl-l")
+    opened = open(s.opened).read()
+    assert "https://github.com/login" in opened, f"opened: {opened!r}"
+    s.send("\x12")  # ctrl-r
+    s.wait_for("up to date", "status line after ctrl-r")
+    s.wait_for("octo-demo", "the list is back")
+    s.send("\x1b")
+    assert s.finish() == 0, f"esc should exit 0, got {s.status}"
 
 
 def edit_option(tmp):
@@ -161,7 +197,7 @@ def edit_option(tmp):
 
 def no_match_narrow_terminal(tmp):
     s = Session(tmp, ["no-such-entry"], env={"VAULTPICK_THEME": "mocha"}, cols=70, rows=24)
-    s.wait_for("0/12", "match counter")
+    s.wait_for("0/14", "match counter")
     s.send("\r")  # nothing to act on: fzf ignores it
     s.read(0.5)
     assert open(s.clip).read() == "", "something was copied from an empty list"
@@ -199,8 +235,8 @@ def main():
     if not fzf_ok():
         print("  skip end-to-end tests: fzf 0.63+ not found")
         return 0
-    tests = [copy_keeps_list_open, show_prints_entry, edit_option, no_match_narrow_terminal, ascii_no_color,
-             theme_key]
+    tests = [copy_keeps_list_open, show_until_moving_on, custom_field, open_and_sync, edit_option,
+             no_match_narrow_terminal, ascii_no_color, theme_key]
     # The rbw cache the TOTP markers come from is not needed here.
     failed = [t.__name__ for t in tests if not check(t.__name__.replace("_", " "), t)]
     print(f"{len(tests)} end-to-end tests, {len(failed)} failed")

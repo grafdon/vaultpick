@@ -14,7 +14,23 @@
     }
    ]
   },
-  "fields": [],
+  "fields": [
+   {
+    "name": "recovery code",
+    "value": "demo-recovery-1234",
+    "type": "hidden"
+   },
+   {
+    "name": "account id",
+    "value": "4711",
+    "type": "text"
+   },
+   {
+    "name": "linked",
+    "value": null,
+    "type": "linked"
+   }
+  ],
   "notes": "",
   "history": []
  },
@@ -56,7 +72,13 @@
     }
    ]
   },
-  "fields": [],
+  "fields": [
+   {
+    "name": "PIN",
+    "value": "demo-pin-0000",
+    "type": "hidden"
+   }
+  ],
   "notes": "",
   "history": []
  },
@@ -229,6 +251,31 @@
      "match_type": null
     }
    ]
+  },
+  "fields": [],
+  "notes": "",
+  "history": []
+ },
+ {
+  "id": "00000000-0000-4000-8000-000000000013",
+  "folder": "home",
+  "name": "Alarm system",
+  "data": null,
+  "fields": [],
+  "notes": "demo-note-alarm\ncode changes every spring",
+  "history": []
+ },
+ {
+  "id": "00000000-0000-4000-8000-000000000014",
+  "folder": "finance",
+  "name": "Visa",
+  "data": {
+   "cardholder_name": "Jane Doe",
+   "number": "4111111111111111",
+   "brand": "Visa",
+   "exp_month": "12",
+   "exp_year": "2030",
+   "code": "123"
   },
   "fields": [],
   "notes": "",

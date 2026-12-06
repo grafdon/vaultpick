@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for the programs that open a web address (open, xdg-open, wslview,
+# termux-open-url): records what would have been opened in $STUB_OPEN.
+set -eu
+printf '%s %s\n' "$(basename "$0")" "$*" >>"${STUB_OPEN:?STUB_OPEN is not set}"
+[ -z "${STUB_OPEN_FAIL:-}" ]

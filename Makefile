@@ -1,6 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
-SCRIPTS = vaultpick tests/run.sh tests/demo tests/env.sh tests/stubs/rbw tests/stubs/clipstub tests/stubs-fzf/fzf
+SCRIPTS = vaultpick tests/run.sh tests/demo tests/env.sh tests/stubs/rbw tests/stubs/clipstub tests/stubs/opener \
+	tests/stubs-fzf/fzf tests/stubs-time/date
 
 .PHONY: install uninstall test lint check
 

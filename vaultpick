@@ -3,21 +3,25 @@
 # vaultpick - pick a Bitwarden or Vaultwarden entry with fzf and copy what you need.
 #
 # Usage:
-#   vaultpick [query]      copy the password
-#   vaultpick -o [query]   copy the TOTP code
-#   vaultpick -u [query]   copy the username
-#   vaultpick -e [query]   edit the entry
-#   vaultpick -s [query]   print the whole entry (including the password!)
-#   vaultpick -c           check the setup and say how to fix what is missing
-#   vaultpick -h           show this help
-#   vaultpick -V           show the version
+#   vaultpick [query]                 copy the password
+#   vaultpick -o, --totp [query]      copy the TOTP code
+#   vaultpick -u, --username [query]  copy the username
+#   vaultpick -e, --edit [query]      edit the entry
+#   vaultpick -s, --show [query]      show the whole entry (including the password!)
+#   vaultpick -c, --check             check the setup and say how to fix what is missing
+#   vaultpick --completions SHELL     print shell completions for bash, zsh or fish
+#   vaultpick -h, --help              show this help
+#   vaultpick -V, --version           show the version
 #
 # Keys in the list:
 #   enter    the action chosen above (default: copy the password)
 #   ctrl-o   copy the TOTP code
 #   ctrl-u   copy the username
+#   ctrl-f   copy a custom field
+#   ctrl-s   show the whole entry in the details pane, until you move on
+#   ctrl-l   open the entry's web address in the browser
 #   ctrl-e   edit the entry
-#   ctrl-s   print the whole entry
+#   ctrl-r   sync with the server and reload the list
 #   ctrl-t   switch to the next theme and remember it
 #   esc      close
 #
@@ -25,6 +29,9 @@
 # fetched one after another without searching again. The status line says
 # what was copied from which entry, never the value itself. Recently used
 # entries are listed first; a query always searches the whole vault.
+#
+# For notes, cards, identities and SSH keys, enter copies the main value:
+# the note, the card number, the name or the public key.
 #
 # Environment:
 #   VAULTPICK_THEME        the theme until ctrl-t picks one: ansi (default), amber,
@@ -176,11 +183,37 @@ ansi)
 *) die "unknown theme '$theme' (available: $themes)" ;;
 esac
 
-# jq with the colours and glyphs every formatter needs
+# jq with the colours and glyphs every formatter needs, and the helpers for
+# entry data. clean replaces control characters, so that entry data (which
+# may come from a shared vault) cannot draw on the terminal.
+jq_defs='
+def clean: gsub("[[:cntrl:]]"; " ");
+def kind: if .data == null then "Note"
+	elif (.data | has("password")) then "Login"
+	elif (.data | has("number")) then "Card"
+	elif (.data | has("public_key")) then "SSH Key"
+	elif (.data | has("first_name")) then "Identity"
+	else "Login" end;
+def who: (.name // "" | clean) as $name | (.data.username? // "" | clean) as $user
+	| "\($n)\($name)\($a)" + (if $user != "" and $user != $name then "  \($w)\($user)\($a)" else "" end);
+'
 jqf() {
+	program=$1
+	shift
 	jq -r --arg n "$c_name" --arg w "$c_user" --arg u "$c_url" --arg o "$c_dim" \
 		--arg t "$c_accent" --arg a "$c_reset" --arg ell "$g_ell" \
-		--arg dot "$g_totp" --arg link "$g_link" --arg rec "$g_recent" "$@"
+		--arg dot "$g_totp" --arg link "$g_link" --arg rec "$g_recent" --arg sep "$g_dot" \
+		"$@" "$jq_defs$program"
+}
+
+# Status lines for fzf's footer: what happened, to which entry, when.
+ok_status() { # chip, text, hint (optional)
+	printf '%s %s %s %s  %s  %s%s %s' "$c_chip_ok" "$g_ok" "$1" "$c_reset" "$2" "$c_dim" "$g_dot" "$(date +%H:%M:%S)"
+	[ -z "${3:-}" ] || printf ' %s %s' "$g_dot" "$3"
+	printf '%s' "$c_reset"
+}
+err_status() { # chip, message
+	printf '%s %s %s %s  %s%s%s' "$c_chip_err" "$g_err" "$1" "$c_reset" "$c_dim" "$2" "$c_reset"
 }
 
 # --- History ----------------------------------------------------------------
@@ -197,6 +230,47 @@ remember() {
 			[ -f "$history_file" ] && grep -vxF -- "$1" "$history_file"
 		} | head -n 100 >"$history_file.$$" && mv "$history_file.$$" "$history_file"
 	) || :
+}
+
+# --- rbw --------------------------------------------------------------------
+
+# The entry $1 as JSON in $raw. Fails if rbw cannot read it, usually because
+# the vault is locked and the master password prompt was refused.
+read_entry() {
+	raw=$(rbw get --raw "$1" 2>/dev/null) || raw=''
+	[ -n "$raw" ]
+}
+# jq over the entry read last
+entry() { printf '%s' "$raw" | jqf "$@"; }
+
+# Why an entry could not be read, for the status line
+unreadable() {
+	if rbw unlocked >/dev/null 2>&1; then
+		printf 'could not read this entry'
+	else
+		printf 'the vault is locked and was not unlocked'
+	fi
+}
+
+# rbw's settings, read once
+rbw_conf=''
+load_rbw_config() { rbw_conf=$(rbw config show 2>/dev/null) || rbw_conf=''; }
+rbw_setting() { printf '%s' "$rbw_conf" | jq -r --arg key "$1" '.[$key] // ""' 2>/dev/null; }
+
+# Path of rbw's local cache for the configured account; fails if there is none.
+rbw_cache_file() {
+	email=$(rbw_setting email)
+	server=$(printf '%s' "$rbw_conf" | jq -r '.base_url // "" | @uri' 2>/dev/null) || return 1
+	suffix=${RBW_PROFILE:+-$RBW_PROFILE}
+	for dir in "${XDG_CACHE_HOME:-$HOME/.cache}/rbw$suffix" "$HOME/Library/Caches/rbw$suffix"; do
+		for file in "$dir/$server:$email.json" "$dir/default:$email.json"; do
+			if [ -f "$file" ]; then
+				printf '%s' "$file"
+				return 0
+			fi
+		done
+	done
+	return 1
 }
 
 # --- Clipboard --------------------------------------------------------------
@@ -227,8 +301,22 @@ clipboard_backend() {
 	fi
 }
 
-# Put $1 on the clipboard. Under Wayland the value is marked sensitive so that
-# clipboard managers keep it out of their history (wl-clipboard 2.2 or newer).
+# macOS: put stdin on the pasteboard together with the markers of
+# nspasteboard.org, so that clipboard managers (Maccy, Raycast, Alfred, Paste
+# and others) keep the value out of their history. The value goes through
+# stdin, never through the command line.
+macos_concealed='ObjC.import("AppKit");
+var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+var pb = $.NSPasteboard.generalPasteboard;
+pb.clearContents;
+if (!(pb.setStringForType(text, "public.utf8-plain-text")
+	&& pb.setStringForType("", "org.nspasteboard.ConcealedType")
+	&& pb.setStringForType("", "org.nspasteboard.TransientType"))) throw new Error("pasteboard");'
+
+# Put $1 on the clipboard. Under Wayland and on macOS the value is marked
+# sensitive, so that clipboard managers keep it out of their history
+# (Wayland: wl-clipboard 2.2 or newer).
 sensitive=0
 clip_set() {
 	case "$backend" in
@@ -239,7 +327,13 @@ clip_set() {
 			printf '%s' "$1" | wl-copy
 		}
 		;;
-	macos) printf '%s' "$1" | pbcopy ;;
+	macos)
+		sensitive=1
+		printf '%s' "$1" | osascript -l JavaScript -e "$macos_concealed" 2>/dev/null || {
+			sensitive=0
+			printf '%s' "$1" | pbcopy
+		}
+		;;
 	termux) printf '%s' "$1" | termux-clipboard-set ;;
 	xclip) printf '%s' "$1" | xclip -selection clipboard ;;
 	xsel) printf '%s' "$1" | xsel --clipboard --input ;;
@@ -267,35 +361,16 @@ clip_clear() {
 	esac >/dev/null 2>&1
 }
 
-# Copy one field of an entry and print the new status line for fzf's footer.
-# The value itself is never printed.
-copy_action() {
-	what=$1 id=$2
-	case "$what" in
-	password) value=$(rbw get "$id" 2>/dev/null) || value='' ;;
-	totp) value=$(rbw code "$id" 2>/dev/null) || value='' ;;
-	username) value=$(rbw get --field username "$id" 2>/dev/null) || value='' ;;
-	*) die "unknown field '$what'" ;;
-	esac
-	chip=$(printf '%s' "$what" | tr '[:lower:]' '[:upper:]')
-	if [ -z "$value" ] && ! rbw unlocked >/dev/null 2>&1; then
-		printf '%s %s %s %s  %sthe vault is locked and was not unlocked%s' \
-			"$c_chip_err" "$g_err" "$chip" "$c_reset" "$c_dim" "$c_reset"
-		return 0
-	fi
-	if [ -z "$value" ]; then
-		printf '%s %s %s %s  %sno %s in this entry%s' \
-			"$c_chip_err" "$g_err" "$chip" "$c_reset" "$c_dim" "$what" "$c_reset"
-		return 0
-	fi
-
+# Put $1 on the clipboard, remember the entry and print the status line.
+# $2 is the chip, $3 the entry ID, $4 a note for the status line (may be
+# empty); the rest is the rbw command that copies the same value, for the
+# rbw fallback. The value itself is never printed.
+deliver() {
+	value=$1 chip=$2 id=$3 note=$4
+	shift 4
 	backend=$(clipboard_backend)
 	if [ "$backend" = rbw ]; then
-		case "$what" in
-		password) rbw get --clipboard "$id" ;;
-		totp) rbw code --clipboard "$id" ;;
-		username) rbw get --field username --clipboard "$id" ;;
-		esac >/dev/null 2>&1 || backend=failed
+		rbw "$@" >/dev/null 2>&1 || backend=failed
 		hint='via rbw, not cleared automatically'
 	elif clip_set "$value"; then
 		case "$backend:$clear_after" in
@@ -316,18 +391,121 @@ copy_action() {
 		backend=failed
 	fi
 	if [ "$backend" = failed ]; then
-		printf '%s %s %s %s  %scould not reach the clipboard%s' \
-			"$c_chip_err" "$g_err" "$chip" "$c_reset" "$c_dim" "$c_reset"
+		err_status "$chip" 'could not reach the clipboard'
 		return 0
 	fi
-
 	remember "$id"
-	who=$(rbw get --raw "$id" 2>/dev/null | jqf '
-		def clean: gsub("[[:cntrl:]]"; " ");
-		(.name // "" | clean) as $name | (.data.username // "" | clean) as $user
-		| "\($n)\($name)\($a)" + (if $user != "" then "  \($w)\($user)\($a)" else "" end)') || who=''
-	printf '%s %s %s %s  %s  %s%s %s %s %s%s' "$c_chip_ok" "$g_ok" "$chip" "$c_reset" \
-		"$who" "$c_dim" "$g_dot" "$(date +%H:%M:%S)" "$g_dot" "$hint" "$c_reset"
+	ok_status "$chip" "$(entry 'who')" "${note:+$note $g_dot }$hint"
+}
+
+# Copy one field of an entry and print the new status line for fzf's footer.
+copy_action() {
+	what=$1 id=$2
+	case "$what" in
+	password | username | totp) ;;
+	*) die "unknown field '$what'" ;;
+	esac
+	chip=$(printf '%s' "$what" | tr '[:lower:]' '[:upper:]')
+	if ! read_entry "$id"; then
+		err_status "$chip" "$(unreadable)"
+		return 0
+	fi
+	kind=$(entry 'kind')
+	note=''
+	case "$what" in
+	password)
+		# What rbw itself calls the main value of each kind of entry
+		case "$kind" in
+		Card) chip='CARD NUMBER' ;;
+		Note) chip='NOTE' ;;
+		Identity) chip='NAME' ;;
+		'SSH Key') chip='PUBLIC KEY' ;;
+		esac
+		value=$(entry '
+			if kind == "Login" then .data.password
+			elif kind == "Card" then .data.number
+			elif kind == "Note" then .notes
+			elif kind == "SSH Key" then .data.public_key
+			else [.data.title, .data.first_name, .data.middle_name, .data.last_name]
+				| map(select(. != null and . != "")) | join(" ") end // ""')
+		set -- get --clipboard "$id"
+		;;
+	username)
+		value=$(entry '.data.username? // ""')
+		set -- get --field username --clipboard "$id"
+		;;
+	totp)
+		value=$(rbw code "$id" 2>/dev/null) || value=''
+		if [ -n "$value" ]; then
+			# A code about to expire is useless by the time it is pasted:
+			# wait for the next one instead.
+			period=$(entry '.data.totp // "" | (capture("[?&]period=(?<p>[0-9]+)"; "i") | .p) // "30"')
+			period=$(num "$period" 30)
+			[ "$period" -gt 0 ] || period=30
+			left=$((period - $(date +%s) % period))
+			if [ "$left" -le 5 ] && [ "$period" -gt 10 ]; then
+				sleep "$left"
+				value=$(rbw code "$id" 2>/dev/null) || value=''
+				note="fresh code, valid for $period s"
+			else
+				note="valid for $left s"
+			fi
+		fi
+		set -- code --clipboard "$id"
+		;;
+	esac
+	if [ -z "$value" ]; then
+		err_status "$chip" "no $(printf '%s' "$chip" | tr '[:upper:]' '[:lower:]') in this entry"
+		return 0
+	fi
+	deliver "$value" "$chip" "$id" "$note" "$@"
+}
+
+# Custom fields of the entry read last: index <tab> name, for those with a value
+field_list() {
+	entry '.fields // [] | to_entries[] | select((.value.value // "") != "")
+		| "\(.key)\t\(.value.name // "" | clean)"'
+}
+
+# Copy custom field number $2 of entry $1 and print the status line.
+copy_field() {
+	if ! read_entry "$1"; then
+		err_status FIELD "$(unreadable)"
+		return 0
+	fi
+	name=$(entry '.fields[$i].name // "" | clean' --argjson i "$2")
+	value=$(entry '.fields[$i].value // ""' --argjson i "$2")
+	if [ -z "$value" ]; then
+		err_status FIELD 'this field is empty'
+		return 0
+	fi
+	deliver "$value" FIELD "$1" "$name" get --field "$name" --clipboard "$1"
+}
+
+# ctrl-f: print fzf actions. No field: say so. One: copy it. More: let the
+# user pick one in a second list, which runs in the terminal (execute) and
+# leaves its status line in the state directory.
+fields_action() {
+	if ! read_entry "$1"; then
+		printf 'change-footer:%s' "$(err_status FIELD "$(unreadable)")"
+		return 0
+	fi
+	fields=$(field_list)
+	case "$(printf '%s' "$fields" | grep -c .)" in
+	0) printf 'change-footer:%s' "$(err_status FIELD 'no custom fields in this entry')" ;;
+	1) printf 'refresh-preview+change-footer:%s' "$(copy_field "$1" "${fields%%"	"*}")" ;;
+	*) printf 'execute("$_VAULTPICK_SELF" __pickfield {1})+transform-footer("$_VAULTPICK_SELF" __status)+refresh-preview' ;;
+	esac
+}
+
+pick_field() {
+	read_entry "$1" || exit 0
+	picked=$(field_list | fzf --ansi --exact -i --delimiter '\t' --with-nth 2 \
+		--layout reverse --height 40% --min-height 8 --border rounded \
+		--border-label " $(entry '.name // "" | clean') " --border-label-pos 3 \
+		--prompt "$prompt" --pointer "$pointer" --info inline-right \
+		--header 'enter copies the field, esc goes back' --color "$fzf_colors") || exit 0
+	copy_field "$1" "${picked%%"	"*}" >"$_VAULTPICK_STATE/status"
 }
 
 # Preview pane: name, username, folder, TOTP yes/no and all URLs. No secrets.
@@ -339,17 +517,101 @@ preview() {
 		printf '%sthe vault is locked %s copy something to unlock it%s\n' "$c_dim" "$g_dot" "$c_reset"
 		return 0
 	fi
-	rbw get --raw "$1" | jqf '
-		def clean: gsub("[[:cntrl:]]"; " ");
-		(.name // "" | clean) as $name | (.data.username // "" | clean) as $user
+	read_entry "$1" || return 0
+	entry '
+		(.name // "" | clean) as $name | (.data.username? // "" | clean) as $user
 		| (.folder // "" | clean) as $folder
 		| "\($n)\($name)\($a)"
 		  + (if $user != "" and $user != $name then "  \($w)\($user)\($a)" else "" end)
 		  + (if $folder != "" then "  \($o)\($folder)\($a)" else "" end)
-		  + (if .data.totp then "  \($t)\($dot) totp\($a)" else "" end),
-		(if ((.data.uris // []) | length) > 0
+		  + (if .data.totp? then "  \($t)\($dot) totp\($a)" else "" end)
+		  + (if kind != "Login" then "  \($o)\(kind | ascii_downcase)\($a)" else "" end),
+		(if ((.data.uris? // []) | length) > 0
 			then (.data.uris[] | "\($t)\($link)\($a) \($u)\(.uri // "" | clean)\($a)")
-			else "\($o)no url\($a)" end)'
+			elif kind == "Login" then "\($o)no url\($a)" else empty end)'
+}
+
+# ctrl-s: the whole entry, secrets included, in the details pane. It is shown
+# until the cursor moves on: then the pane goes back to the preview. Nothing
+# is printed to the terminal, so nothing stays in its scrollback.
+reveal() {
+	if ! read_entry "$1"; then
+		printf '%s%s%s\n' "$c_dim" "$(unreadable)" "$c_reset"
+		return 0
+	fi
+	remember "$1"
+	entry '
+		def row($k; $v):
+			if ($v // "" | tostring) == "" then empty else
+			($k | clean) as $k | ([($k | length), 12] | max + 2) as $pad
+			| ($v | tostring | split("\n") | map(clean)) as $lines
+			| "\($o)\($k)\($a)\(" " * ($pad - ($k | length)))\($lines[0])",
+			  ($lines[1:][] | "\(" " * $pad)\(.)") end;
+		{code: "security code", number: "card number", cardholder_name: "cardholder",
+		 exp_month: "expiry month", exp_year: "expiry year"} as $labels
+		| "\($n)\(.name // "" | clean)\($a)"
+		  + (if (.folder // "") != "" then "  \($o)\(.folder | clean)\($a)" else "" end)
+		  + "  \($o)\($sep) shown until you move on\($a)",
+		(.data // {} | to_entries[]
+			| if .key == "uris" then (.value // [])[] | row("url"; .uri)
+			  elif .key == "totp" then
+				if .value then "\($o)totp\($a)\(" " * 10)\($t)\($dot)\($a) ctrl-o copies the code" else empty end
+			  else row($labels[.key] // (.key | gsub("_"; " ")); .value) end),
+		((.fields // [])[] | row(.name // "field"; .value)),
+		row("notes"; .notes)'
+}
+
+# ctrl-l: open the first web address of an entry. Only http and https are
+# opened, and an address without a scheme gets https: an entry from a shared
+# vault must not start other programs through file: or custom URL schemes.
+opener() {
+	if [ "$(uname -s)" = Darwin ] && has open; then
+		printf open
+	elif [ -n "${TERMUX_VERSION:-}" ] && has termux-open-url; then
+		printf termux-open-url
+	elif has wslview; then
+		printf wslview
+	elif has xdg-open; then
+		printf xdg-open
+	else
+		return 1
+	fi
+}
+open_action() {
+	if ! read_entry "$1"; then
+		err_status OPEN "$(unreadable)"
+		return 0
+	fi
+	url=$(entry '[.data.uris? // [] | .[] | .uri // ""
+		| select(test("[[:cntrl:][:space:]]") | not)
+		| if test("^https?://[^/?#]"; "i") then .
+		  elif test("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+(:[0-9]+)?([/?#].*)?$") then "https://" + .
+		  else empty end] | first // ""')
+	if [ -z "$url" ]; then
+		err_status OPEN 'no web address in this entry'
+		return 0
+	fi
+	if ! program=$(opener); then
+		err_status OPEN 'no program to open web pages found (xdg-open, open, wslview)'
+		return 0
+	fi
+	if ! "$program" "$url" </dev/null >/dev/null 2>&1; then
+		err_status OPEN "$program could not open the address"
+		return 0
+	fi
+	remember "$1"
+	ok_status OPEN "$(entry 'who')  $c_url$url$c_reset" 'in the browser'
+}
+
+# ctrl-r: print fzf actions. Sync, then load the list again.
+sync_action() {
+	if ! rbw sync >/dev/null 2>&1; then
+		printf 'change-footer:%s' "$(err_status SYNC 'could not sync with the server')"
+	elif ! rbw unlocked >/dev/null 2>&1 && ! rbw unlock >/dev/null 2>&1; then
+		printf 'change-footer:%s' "$(err_status SYNC 'synced, but the vault is locked and was not unlocked')"
+	else
+		printf 'reload("$_VAULTPICK_SELF" __list)+change-footer:%s' "$(ok_status SYNC 'the list is up to date')"
+	fi
 }
 
 # --- Setup ------------------------------------------------------------------
@@ -364,24 +626,6 @@ rbw_version() {
 	rbw --version 2>/dev/null | sed -n '1s/^rbw \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p'
 }
 rbw_install='https://github.com/doy/rbw#installation ("cargo install --locked rbw" works everywhere)'
-
-rbw_setting() { rbw config show 2>/dev/null | jq -r --arg key "$1" '.[$key] // ""' 2>/dev/null; }
-
-# Path of rbw's local cache for the configured account; fails if there is none.
-rbw_cache_file() {
-	email=$(rbw_setting email)
-	server=$(rbw config show 2>/dev/null | jq -r '.base_url // "" | @uri' 2>/dev/null) || return 1
-	suffix=${RBW_PROFILE:+-$RBW_PROFILE}
-	for dir in "${XDG_CACHE_HOME:-$HOME/.cache}/rbw$suffix" "$HOME/Library/Caches/rbw$suffix"; do
-		for file in "$dir/$server:$email.json" "$dir/default:$email.json"; do
-			if [ -f "$file" ]; then
-				printf '%s' "$file"
-				return 0
-			fi
-		done
-	done
-	return 1
-}
 
 setup_hint='Set up rbw first:
   rbw config set email you@example.com
@@ -441,6 +685,7 @@ check() {
 	fi
 
 	if [ "$rbw_usable" = 1 ] && has jq; then
+		load_rbw_config
 		if [ -z "$(rbw_setting email)" ]; then
 			bad 'rbw has no account yet'
 			fix 'rbw config set email you@example.com'
@@ -456,15 +701,17 @@ check() {
 				fix 'macOS: brew install pinentry-mac && rbw config set pinentry pinentry-mac'
 				fix 'Linux: install the pinentry package of your distribution'
 			fi
+			cache_found=0
+			! rbw_cache_file >/dev/null || cache_found=1
 			if rbw unlocked >/dev/null 2>&1; then
 				say ok 'vault is unlocked'
-			elif rbw_cache_file >/dev/null; then
+			elif [ "$cache_found" = 1 ]; then
 				say ok 'logged in, vault is locked (rbw will ask for the master password)'
 			else
 				say warn 'vault is locked and no local rbw data was found'
 				fix 'if you have not logged in yet: rbw login'
 			fi
-			if rbw_cache_file >/dev/null; then
+			if [ "$cache_found" = 1 ]; then
 				say ok 'TOTP markers: available'
 			else
 				say warn 'TOTP markers: rbw cache not found, entries with a TOTP code will not be marked'
@@ -494,12 +741,19 @@ check() {
 		elif [ "$backend" = wayland ]; then
 			say ok "clipboard: wl-copy, $cleared"
 			say warn 'wl-clipboard 2.2 or newer would also keep values out of the clipboard history'
+		elif [ "$backend" = macos ] && has osascript; then
+			say ok "clipboard: pbcopy, $cleared, kept out of the clipboard history"
 		else
 			say ok "clipboard: $tool, $cleared"
 		fi
 	else
 		bad "clipboard: unknown VAULTPICK_CLIPBOARD '${VAULTPICK_CLIPBOARD:-}'"
 		fix 'use auto, wayland, xclip, xsel, macos, termux, wsl or rbw'
+	fi
+	if program=$(opener); then
+		say ok "web addresses open with $program"
+	else
+		say warn 'no program to open web addresses found (xdg-open, open, wslview); ctrl-l will not work'
 	fi
 
 	if [ "$ascii" = 1 ]; then glyphs=ASCII; else glyphs=Unicode; fi
@@ -515,6 +769,144 @@ check() {
 	return "$problems"
 }
 
+# --- Shell completions ------------------------------------------------------
+
+completions() {
+	case "${1:-}" in
+	bash)
+		cat <<'EOF'
+# bash completion for vaultpick. Load it with
+#   eval "$(vaultpick --completions bash)"
+_vaultpick() {
+	local cur=${COMP_WORDS[COMP_CWORD]}
+	if [ "$COMP_CWORD" -eq 2 ] && [ "${COMP_WORDS[1]}" = --completions ]; then
+		mapfile -t COMPREPLY < <(compgen -W 'bash zsh fish' -- "$cur")
+	elif [ "$COMP_CWORD" -eq 1 ] && [ "${cur#-}" != "$cur" ]; then
+		mapfile -t COMPREPLY < <(compgen -W '-o --totp -u --username -e --edit -s --show
+			-c --check -h --help -V --version --completions' -- "$cur")
+	fi
+}
+complete -F _vaultpick vaultpick
+EOF
+		;;
+	zsh)
+		cat <<'EOF'
+#compdef vaultpick
+# zsh completion for vaultpick. Save it as _vaultpick in a directory on
+# $fpath, or load it with  source <(vaultpick --completions zsh)
+_vaultpick() {
+	local only='(- : *)' action='(-o --totp -u --username -e --edit -s --show)'
+	_arguments \
+		"$action"{-o,--totp}'[enter copies the TOTP code]' \
+		"$action"{-u,--username}'[enter copies the username]' \
+		"$action"{-e,--edit}'[enter edits the entry]' \
+		"$action"{-s,--show}'[enter shows the whole entry]' \
+		"$only"{-c,--check}'[check the setup]' \
+		"$only"{-h,--help}'[show the help]' \
+		"$only"{-V,--version}'[show the version]' \
+		"$only--completions[print shell completions]:shell:(bash zsh fish)" \
+		'*:query: '
+}
+if [ "${funcstack[1]}" = _vaultpick ]; then
+	_vaultpick "$@"
+else
+	compdef _vaultpick vaultpick
+fi
+EOF
+		;;
+	fish)
+		cat <<'EOF'
+# fish completion for vaultpick. Save it with
+#   vaultpick --completions fish > ~/.config/fish/completions/vaultpick.fish
+complete -c vaultpick -f
+complete -c vaultpick -n __fish_is_first_arg -s o -l totp -d 'enter copies the TOTP code'
+complete -c vaultpick -n __fish_is_first_arg -s u -l username -d 'enter copies the username'
+complete -c vaultpick -n __fish_is_first_arg -s e -l edit -d 'enter edits the entry'
+complete -c vaultpick -n __fish_is_first_arg -s s -l show -d 'enter shows the whole entry'
+complete -c vaultpick -n __fish_is_first_arg -s c -l check -d 'check the setup'
+complete -c vaultpick -n __fish_is_first_arg -s h -l help -d 'show the help'
+complete -c vaultpick -n __fish_is_first_arg -s V -l version -d 'show the version'
+complete -c vaultpick -n __fish_is_first_arg -l completions -x -a 'bash zsh fish' -d 'print shell completions'
+EOF
+		;;
+	*) die "--completions needs a shell: bash, zsh or fish" ;;
+	esac
+}
+
+# --- The list ---------------------------------------------------------------
+
+# Which entries have a TOTP secret? rbw list does not say, but rbw's local
+# cache does: the secret is encrypted there, yet whether one exists is visible.
+# Only IDs are read. Without the cache the marker is simply missing.
+totp_ids() {
+	file=$(rbw_cache_file) || return 0
+	jq -r '.entries[]? | select((.data.Login.totp // null) != null) | .id' "$file" 2>/dev/null || :
+}
+
+# Column widths follow the terminal. Whatever does not fit is cut off on
+# screen but can still be searched.
+term_cols() {
+	cols=$( (stty size </dev/tty | cut -d ' ' -f 2) 2>/dev/null) || cols=''
+	case "$cols" in '' | *[!0-9]* | 0) cols=${COLUMNS:-} ;; esac
+	case "$cols" in '' | *[!0-9]* | 0) cols=$(tput cols 2>/dev/null) || cols='' ;; esac
+	case "$cols" in '' | *[!0-9]* | 0) cols=120 ;; esac
+	printf '%s' "$cols"
+}
+layout() {
+	cols=$(term_cols)
+	flex=$((cols - 22)) # frame, pointer, marker, type column and gaps
+	if [ "$flex" -ge 96 ]; then
+		w_name=26 w_user=30 w_url=26
+	else
+		w_name=$((flex * 30 / 100)) w_user=$((flex * 32 / 100)) w_url=$((flex * 24 / 100))
+		[ "$w_name" -ge 10 ] || w_name=10
+		[ "$w_user" -ge 10 ] || w_user=10
+		[ "$w_url" -ge 8 ] || w_url=8
+	fi
+}
+
+pass_layout=0
+[ "${VAULTPICK_PASS_LAYOUT:-}" != 1 ] || pass_layout=1
+
+# Lines: id <tab> marker name  user  type  url  folder
+# Recently used entries first (newest on top), then the rest by folder and
+# name. History IDs that no longer exist are skipped. Control characters in
+# entry data are replaced, so a hostile name cannot draw on the terminal.
+list() {
+	printf '%s' "$entries" | jqf '
+	def fit($b): (if length > $b then .[0:$b - 1] + $ell else . end) | . + (" " * ($b - length) // "");
+	def host: sub("^[a-z][a-z0-9+.-]*://"; "") | sub("^www\\."; "") | sub("[/?#].*$"; "");
+	($ids | split(" ") | map(select(. != "") | {(.): true}) | add // {}) as $totp
+	| (map({(.id): true}) | add // {}) as $known
+	| ($history | split(" ") | map(select($known[.])) | .[:$max]
+		| to_entries | map({(.value): .key}) | add // {}) as $recent
+	| {"Note": "note", "Card": "card", "Identity": "ident", "SSH Key": "ssh"} as $kinds
+	| sort_by(($recent[.id] // $max), (.folder // "" | ascii_downcase), (.name // "" | ascii_downcase))[]
+	| (.folder // "" | clean) as $folder | (.name // "" | clean) as $name | (.user // "" | clean) as $user
+	| ($folder | split("/")) as $parts | ($parts | last // "") as $last
+	| (if $pass == 1 and ($last | test("\\.")) and ($last | test("@") | not)
+		then {title: $last, path: ($parts[:-1] | join("/")), name: $name}
+		else {title: $name, path: $folder, name: (if $name == $user then "" else $name end)} end) as $d
+	| (if $user != "" and $user != $d.title then $user elif $d.name != $d.title then $d.name else "" end) as $who
+	| (if $d.name != "" and $d.name != $user and $d.name != $d.title then " - " + $d.name else "" end) as $extra
+	| ([.uris // [] | .[] | if type == "object" then .uri else . end
+		| select(type == "string" and . != "") | clean]) as $uris
+	| (if ($uris | length) == 0 then ""
+		else ($uris[0] | host) + (if ($uris | length) > 1 then " +\(($uris | length) - 1)" else "" end) end) as $url
+	| (.type // "Login") as $type
+	| [.id,
+		(if $recent[.id] != null then "\($t)\($rec)\($a) " else "  " end)
+		+ "\($n)\($d.title | fit($wn))\($a)  \($w)\($who + $extra | fit($ww))\($a)  "
+		+ (if $type != "Login" then "\($o)\($kinds[$type] // ($type | ascii_downcase) | fit(6))\($a)"
+			elif $totp[.id] then "\($t)\($dot) totp\($a)" else "      " end)
+		+ "  \($u)\($url | fit($wu))\($a)  \($o)\($d.path)\($a)"]
+	| join("\t")' \
+		--arg ids "$(totp_ids | tr '\n' ' ')" \
+		--arg history "$(if [ -f "$history_file" ]; then tr '\n' ' ' <"$history_file"; fi)" \
+		--argjson max "$recent_max" --argjson pass "$pass_layout" \
+		--argjson wn "$w_name" --argjson ww "$w_user" --argjson wu "$w_url"
+}
+
 # --- Internal entry points, called by fzf -----------------------------------
 
 case "${1:-}" in
@@ -526,13 +918,47 @@ __copy)
 	copy_action "$2" "$3"
 	exit 0
 	;;
+__reveal)
+	reveal "$2"
+	exit 0
+	;;
+__fields)
+	fields_action "$2"
+	exit 0
+	;;
+__pickfield)
+	pick_field "$2"
+	exit 0
+	;;
+__status)
+	# The status line a second list (execute) left behind
+	status_file="${_VAULTPICK_STATE:-/nonexistent}/status"
+	if [ -f "$status_file" ]; then
+		cat "$status_file"
+		rm -f "$status_file"
+	else
+		printf '%snothing copied%s' "$c_dim" "$c_reset"
+	fi
+	exit 0
+	;;
+__open)
+	open_action "$2"
+	exit 0
+	;;
+__sync)
+	sync_action
+	exit 0
+	;;
+__list)
+	load_rbw_config
+	entries=$(rbw list --raw 2>/dev/null) || exit 0
+	layout
+	list
+	exit 0
+	;;
 __edit)
 	remember "$2"
 	exec rbw edit "$2"
-	;;
-__show)
-	remember "$2"
-	exec rbw get --full "$2"
 	;;
 __theme)
 	# ctrl-t: save the next theme and start again with the same action and
@@ -555,6 +981,10 @@ __theme)
 	check
 	exit $?
 	;;
+--completions)
+	completions "${2:-}"
+	exit 0
+	;;
 -h | --help)
 	sed -n '3,/^set -eu$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
 	exit 0
@@ -569,10 +999,10 @@ esac
 
 action=password
 case "${1:-}" in
--o) action=totp && shift ;;
--u) action=username && shift ;;
--e) action=edit && shift ;;
--s) action=show && shift ;;
+-o | --totp) action=totp && shift ;;
+-u | --username | --user) action=username && shift ;;
+-e | --edit) action=edit && shift ;;
+-s | --show) action=show && shift ;;
 --) ;;
 -?*) die "unknown option '$1' (see vaultpick -h)" ;;
 esac
@@ -603,78 +1033,19 @@ case "$0" in
 esac
 export _VAULTPICK_SELF="$self"
 
+load_rbw_config
 [ -n "$(rbw_setting email)" ] || die "rbw has no account yet.
 $setup_hint"
 rbw unlock || die 'could not unlock the vault. If you have not logged in yet, run "rbw login". "vaultpick --check" goes through the whole setup.'
 entries=$(rbw list --raw) || die 'rbw list failed'
 
-# Which entries have a TOTP secret? rbw list does not say, but rbw's local
-# cache does: the secret is encrypted there, yet whether one exists is visible.
-# Only IDs are read. Without the cache the marker is simply missing.
-totp_ids() {
-	file=$(rbw_cache_file) || return 0
-	jq -r '.entries[]? | select((.data.Login.totp // null) != null) | .id' "$file" 2>/dev/null || :
-}
+# A second list (ctrl-f) leaves its status line here.
+_VAULTPICK_STATE=$(mktemp -d "${TMPDIR:-/tmp}/vaultpick.XXXXXX") || die 'could not create a temporary directory'
+export _VAULTPICK_STATE
+trap 'rm -rf "$_VAULTPICK_STATE"' EXIT
+trap 'exit 130' INT TERM
 
-# Column widths follow the terminal. Whatever does not fit is cut off on
-# screen but can still be searched.
-term_cols() {
-	cols=$( (stty size </dev/tty | cut -d ' ' -f 2) 2>/dev/null) || cols=''
-	case "$cols" in '' | *[!0-9]* | 0) cols=${COLUMNS:-} ;; esac
-	case "$cols" in '' | *[!0-9]* | 0) cols=$(tput cols 2>/dev/null) || cols='' ;; esac
-	case "$cols" in '' | *[!0-9]* | 0) cols=120 ;; esac
-	printf '%s' "$cols"
-}
-flex=$(($(term_cols) - 22)) # frame, pointer, marker, 2FA column and gaps
-if [ "$flex" -ge 96 ]; then
-	w_name=26 w_user=30 w_url=26
-else
-	w_name=$((flex * 30 / 100)) w_user=$((flex * 32 / 100)) w_url=$((flex * 24 / 100))
-	[ "$w_name" -ge 10 ] || w_name=10
-	[ "$w_user" -ge 10 ] || w_user=10
-	[ "$w_url" -ge 8 ] || w_url=8
-fi
-
-pass_layout=0
-[ "${VAULTPICK_PASS_LAYOUT:-}" != 1 ] || pass_layout=1
-
-# Lines: id <tab> marker name  user  2fa  url  folder
-# Recently used entries first (newest on top), then the rest by folder and
-# name. History IDs that no longer exist are skipped. Control characters in
-# entry data are replaced, so a hostile name cannot draw on the terminal.
-list() {
-	printf '%s' "$entries" | jqf \
-		--arg ids "$(totp_ids | tr '\n' ' ')" \
-		--arg history "$(if [ -f "$history_file" ]; then tr '\n' ' ' <"$history_file"; fi)" \
-		--argjson max "$recent_max" --argjson pass "$pass_layout" \
-		--argjson wn "$w_name" --argjson ww "$w_user" --argjson wu "$w_url" '
-	def clean: gsub("[[:cntrl:]]"; " ");
-	def fit($b): (if length > $b then .[0:$b - 1] + $ell else . end) | . + (" " * ($b - length) // "");
-	def host: sub("^[a-z][a-z0-9+.-]*://"; "") | sub("^www\\."; "") | sub("[/?#].*$"; "");
-	($ids | split(" ") | map(select(. != "") | {(.): true}) | add // {}) as $totp
-	| (map({(.id): true}) | add // {}) as $known
-	| ($history | split(" ") | map(select($known[.])) | .[:$max]
-		| to_entries | map({(.value): .key}) | add // {}) as $recent
-	| sort_by(($recent[.id] // $max), (.folder // "" | ascii_downcase), (.name // "" | ascii_downcase))[]
-	| (.folder // "" | clean) as $folder | (.name // "" | clean) as $name | (.user // "" | clean) as $user
-	| ($folder | split("/")) as $parts | ($parts | last // "") as $last
-	| (if $pass == 1 and ($last | test("\\.")) and ($last | test("@") | not)
-		then {title: $last, path: ($parts[:-1] | join("/")), name: $name}
-		else {title: $name, path: $folder, name: (if $name == $user then "" else $name end)} end) as $d
-	| (if $user != "" and $user != $d.title then $user elif $d.name != $d.title then $d.name else "" end) as $who
-	| (if $d.name != "" and $d.name != $user and $d.name != $d.title then " - " + $d.name else "" end) as $extra
-	| ([.uris // [] | .[] | if type == "object" then .uri else . end
-		| select(type == "string" and . != "") | clean]) as $uris
-	| (if ($uris | length) == 0 then ""
-		else ($uris[0] | host) + (if ($uris | length) > 1 then " +\(($uris | length) - 1)" else "" end) end) as $url
-	| [.id,
-		(if $recent[.id] != null then "\($t)\($rec)\($a) " else "  " end)
-		+ "\($n)\($d.title | fit($wn))\($a)  \($w)\($who + $extra | fit($ww))\($a)  "
-		+ (if $totp[.id] then "\($t)\($dot) totp\($a)" else "      " end)
-		+ "  \($u)\($url | fit($wu))\($a)  \($o)\($d.path)\($a)"]
-	| join("\t")'
-}
-
+layout
 key() { printf '%s %s %s %s' "$c_key" "$1" "$c_reset" "$2"; }
 case "$action" in
 totp) enter_label='totp' ;;
@@ -683,12 +1054,16 @@ edit) enter_label='edit' ;;
 show) enter_label='show' ;;
 *) enter_label='password' ;;
 esac
-keys="$(key enter "$enter_label")   $(key ^o totp)   $(key ^u username)   $(key ^e edit)   $(key ^s show)"
-[ "$theme" = none ] || keys="$keys   $(key ^t theme)"
-keys="$keys   $(key esc close)"
+keys="$(key enter "$enter_label")   $(key ^o totp)   $(key ^u username)   $(key ^f field)   $(key ^s show)"
+more="$(key ^l open)   $(key ^e edit)   $(key ^r sync)"
+[ "$theme" = none ] || more="$more   $(key ^t theme)"
+more="$more   $(key esc close)"
+# One line if the terminal is wide enough, two otherwise
+if [ "$cols" -ge 150 ]; then keys="$keys   $more"; else keys="$keys
+$more"; fi
 # shellcheck disable=SC2059 # the widths are part of the format
 columns=$(printf "  %s%-${w_name}s  %-${w_user}s  %-6s  %-${w_url}s  %s%s" \
-	"$c_dim" NAME USER 2FA URL FOLDER "$c_reset")
+	"$c_dim" NAME USER TYPE URL FOLDER "$c_reset")
 ready="${c_dim}copying keeps the list open ${g_dot} esc closes${c_reset}"
 # Right after ctrl-t the status line names the new theme instead.
 case "${_VAULTPICK_NOTE:-}" in
@@ -698,13 +1073,22 @@ esac
 unset _VAULTPICK_NOTE
 
 # fzf runs these through "sh -c" (see --with-shell), whatever the login shell.
-copy() { printf 'transform-footer("$_VAULTPICK_SELF" __copy %s {1})+refresh-preview' "$1"; }
+preview_cmd='"$_VAULTPICK_SELF" __preview {1}'
+preview_window='down,5,border-top,wrap'
+# Back to the preview without secrets: after moving on and after copying.
+hide="change-preview-window($preview_window)+change-preview($preview_cmd)"
+reveal_action='change-preview-window(down,70%,border-top,wrap)+preview("$_VAULTPICK_SELF" __reveal {1})'
+copy() { printf 'transform-footer("$_VAULTPICK_SELF" __copy %s {1})+%s+refresh-preview' "$1" "$hide"; }
 run() { printf 'become("$_VAULTPICK_SELF" __%s {1})' "$1"; }
 case "$action" in
-edit | show) on_enter=$(run "$action") ;;
+edit) on_enter=$(run edit) ;;
+show) on_enter=$reveal_action ;;
 *) on_enter=$(copy "$action") ;;
 esac
-binds="enter:$on_enter,double-click:$on_enter,ctrl-o:$(copy totp),ctrl-u:$(copy username),ctrl-e:$(run edit),ctrl-s:$(run show)"
+binds="enter:$on_enter,double-click:$on_enter,ctrl-o:$(copy totp),ctrl-u:$(copy username)"
+binds="$binds,ctrl-f:transform(\"\$_VAULTPICK_SELF\" __fields {1}),ctrl-s:$reveal_action"
+binds="$binds,ctrl-l:transform-footer(\"\$_VAULTPICK_SELF\" __open {1}),ctrl-e:$(run edit)"
+binds="$binds,ctrl-r:transform(\"\$_VAULTPICK_SELF\" __sync),focus:$hide"
 # Without colour there is nothing to switch.
 [ "$theme" = none ] || binds="$binds,ctrl-t:become(\"\$_VAULTPICK_SELF\" __theme {q})"
 
@@ -713,13 +1097,13 @@ set -- --ansi --exact -i --tiebreak index --with-shell 'sh -c' \
 	--layout reverse --height 75% --min-height 18 \
 	--border rounded --border-label "$label" --border-label-pos 3 \
 	--prompt "$prompt" --pointer "$pointer" \
-	--info inline-right --ghost 'name, user, url, folder or totp' \
+	--info inline-right --ghost 'name, user, url, folder, totp, note or card' \
 	--header "$keys
 
 $columns" --header-border line \
 	--color "$fzf_colors" \
-	--preview '"$_VAULTPICK_SELF" __preview {1}' \
-	--preview-window 'down,5,border-top,wrap' --preview-label ' details ' --preview-label-pos 3 \
+	--preview "$preview_cmd" \
+	--preview-window "$preview_window" --preview-label ' details ' --preview-label-pos 3 \
 	--footer "$ready" --footer-border line \
 	--bind "$binds" \
 	--query "$query"

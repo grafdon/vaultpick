@@ -2,7 +2,8 @@
 
 Pick an entry from your [Bitwarden](https://bitwarden.com) or
 [Vaultwarden](https://github.com/dani-garcia/vaultwarden) vault in the
-terminal and copy what you need: password, username or TOTP code.
+terminal and copy what you need: password, username, TOTP code or a custom
+field.
 
 ![vaultpick after copying a password: the list stays open and the status line says what was copied](docs/demo.png)
 
@@ -14,12 +15,20 @@ vaultpick is a single POSIX shell script on top of
   one after another, without searching again.
 - **Recently used entries come first.** Type a query and the whole vault is
   searched.
-- **Nothing secret on screen.** The status line says what was copied from
-  which entry, never the value. The preview shows names and URLs only.
+- **Nothing secret on screen unless you ask.** The status line says what was
+  copied from which entry, never the value. The preview shows names and URLs
+  only. `ctrl-s` shows the whole entry in the details pane, and it is gone
+  again as soon as you move on: nothing is left in the terminal's scrollback.
 - **The clipboard is cleared** after 45 seconds, if it still holds the value.
-  Under Wayland the value is also kept out of the clipboard history.
-- **Search by anything you see:** name, username, URL, folder, or `totp` for
-  every entry with a second factor.
+  Under Wayland and on macOS the value is also kept out of the clipboard
+  history.
+- **TOTP codes that are about to expire are skipped:** with five seconds or
+  less left, vaultpick waits for the next code.
+- **Everything from one list:** custom fields (`ctrl-f`), the login page in
+  the browser (`ctrl-l`), a sync with the server (`ctrl-r`). Notes, cards,
+  identities and SSH keys are listed too.
+- **Search by anything you see:** name, username, URL, folder, `totp` for
+  every entry with a second factor, or `note` and `card`.
 
 ## Requirements
 
@@ -122,12 +131,13 @@ make install            # copies vaultpick to ~/.local/bin; set PREFIX to change
 ## Usage
 
 ```sh
-vaultpick [query]      # copy the password
-vaultpick -o [query]   # copy the TOTP code
-vaultpick -u [query]   # copy the username
-vaultpick -e [query]   # edit the entry
-vaultpick -s [query]   # print the whole entry, including the password
-vaultpick --check      # check the setup
+vaultpick [query]                  # copy the password
+vaultpick -o, --totp [query]       # copy the TOTP code
+vaultpick -u, --username [query]   # copy the username
+vaultpick -e, --edit [query]       # edit the entry
+vaultpick -s, --show [query]       # show the whole entry, including the password
+vaultpick -c, --check              # check the setup
+vaultpick --completions SHELL      # shell completions for bash, zsh or fish
 ```
 
 The option only decides what Enter does. Every action is also on a key:
@@ -137,15 +147,32 @@ The option only decides what Enter does. Every action is also on a key:
 | `enter`  | the chosen action (default: copy the password) |
 | `ctrl-o` | copy the TOTP code                  |
 | `ctrl-u` | copy the username                   |
+| `ctrl-f` | copy a custom field; with several, pick one from a second list |
+| `ctrl-s` | show the whole entry in the details pane, until you move on |
+| `ctrl-l` | open the entry's web address in the browser |
 | `ctrl-e` | edit the entry (`rbw edit`)         |
-| `ctrl-s` | print the whole entry               |
+| `ctrl-r` | sync with the server and reload the list |
 | `ctrl-t` | switch to the next theme            |
 | `esc`    | close                               |
 
 Entries you used recently are listed first and marked with `↺`. The columns
-are name, username, 2FA, URL (the host of the first URL; `+2` means two more)
-and folder. They follow the width of the terminal; what does not fit is cut
-off on screen but can still be searched.
+are name, username, type, URL (the host of the first URL; `+2` means two more)
+and folder. The type column shows `● totp` for logins with a TOTP code, and
+`note`, `card`, `ident` or `ssh` for the other kinds of entries. For those,
+enter copies the main value: the note, the card number, the name or the
+public key. The columns follow the width of the terminal; what does not fit
+is cut off on screen but can still be searched.
+
+`ctrl-l` opens the first `http` or `https` address of the entry; an address
+without a scheme, such as `example.com/login`, is opened with `https`.
+
+### Shell completions
+
+```sh
+vaultpick --completions fish > ~/.config/fish/completions/vaultpick.fish   # fish
+echo 'eval "$(vaultpick --completions bash)"' >> ~/.bashrc                  # bash
+vaultpick --completions zsh > "${fpath[1]}/_vaultpick"                      # zsh
+```
 
 ## Configuration
 
@@ -183,7 +210,7 @@ vaultpick runs wherever rbw runs. The clipboard is the part that differs:
 | System | Clipboard tool | Clears after timeout | Status |
 | ------ | -------------- | -------------------- | ------ |
 | Linux, Wayland | `wl-copy` (wl-clipboard) | yes, and hidden from the clipboard history | used daily |
-| macOS | `pbcopy` | yes | automated tests |
+| macOS | `pbcopy`, through `osascript` | yes, and hidden from the clipboard history | automated tests |
 | Linux and BSD, X11 | `xclip` or `xsel` | yes | automated tests with a stand-in, reports welcome |
 | Android, Termux | `termux-clipboard-set` | yes | automated tests with a stand-in, reports welcome |
 | Windows, WSL | `wl-copy` under WSLg, otherwise `clip.exe` | only with `wl-copy` | `clip.exe` path untested, reports welcome |
@@ -196,6 +223,15 @@ Native Windows is not supported, because rbw does not run there.
 - vaultpick never stores or prints a secret. It asks rbw for the value at the
   moment you copy it and hands it to the clipboard tool through a pipe, not as
   a command-line argument.
+- `ctrl-s` shows the whole entry inside fzf's details pane, not in the
+  terminal, and switches back to the preview without secrets as soon as you
+  move on or copy something. The TOTP secret itself is never shown.
+- "Kept out of the clipboard history" means: under Wayland the value is
+  marked with wl-copy's `--sensitive`; on macOS it carries the
+  [nspasteboard.org](http://nspasteboard.org) markers, which clipboard
+  managers such as Maccy, Raycast, Alfred and Paste honour.
+- `ctrl-l` opens only `http` and `https` addresses. An entry from a shared
+  vault cannot start other programs through `file:` or custom URL schemes.
 - The history of recently used entries holds entry IDs only, no names, in
   `~/.local/state/vaultpick/history` (mode 600).
 - To mark entries that have a TOTP secret, vaultpick reads the entry IDs from
@@ -236,7 +272,8 @@ make lint     # shellcheck
 tests/demo    # run vaultpick against a demo vault; nothing real is touched
 ```
 
-The tests replace rbw and the clipboard tools with stand-ins in `tests/stubs`,
+The tests replace rbw, the clipboard tools and the programs that open web
+addresses with stand-ins in `tests/stubs`,
 so they are safe to run on a machine with a real vault.
 
 ## License

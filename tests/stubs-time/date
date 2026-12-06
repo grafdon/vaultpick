@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stand-in for date: "date +%s" says $STUB_NOW, everything else is the real date.
+if [ "${1:-}" = +%s ] && [ -n "${STUB_NOW:-}" ]; then
+	echo "$STUB_NOW"
+else
+	exec /bin/date "$@"
+fi

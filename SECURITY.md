@@ -2,7 +2,8 @@
 
 vaultpick handles passwords, so reports about anything that could expose a
 secret are very welcome. Examples: a value that ends up on screen, in a file,
-in a process list or in a log; entry data that can run commands or control the
+in a process list, in a log or in the terminal's scrollback; entry data that
+can run commands, open something other than a web page or control the
 terminal; a clipboard that is not cleared when it should be.
 
 ## Reporting

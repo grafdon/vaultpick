@@ -39,9 +39,11 @@ suite() {
 	tmp=$(mktemp -d)
 	# shellcheck disable=SC1091
 	. "$root/tests/env.sh"
-	PATH="$root/tests/stubs-fzf:$PATH"
+	PATH="$root/tests/stubs-fzf:$root/tests/stubs-time:$PATH"
 	export STUB_FZF_OUT="$tmp/list" COLUMNS=140 VAULTPICK_ASCII=0 WAYLAND_DISPLAY=test
 	unset DISPLAY TERMUX_VERSION STUB_FZF_VERSION STUB_FZF_REAL STUB_WL_OLD 2>/dev/null || :
+	mkdir -p "$tmp/state-dir"
+	export _VAULTPICK_STATE="$tmp/state-dir"
 	history="$XDG_STATE_HOME/vaultpick/history"
 	# shellcheck disable=SC2086 # "busybox sh" is two words
 	vp() { $shell "$root/vaultpick" "$@"; }
@@ -50,7 +52,7 @@ suite() {
 	err=$(vp 2>&1)
 	is 'closing the list exits 0' "$?" 0
 	is 'a first run is silent' "$err" ''
-	is 'one line per entry' "$(wc -l <"$STUB_FZF_OUT" | tr -d ' ')" 12
+	is 'one line per entry' "$(wc -l <"$STUB_FZF_OUT" | tr -d ' ')" 14
 	is 'every line is id <tab> text' "$(awk -F '\t' 'NF != 2' "$STUB_FZF_OUT" | wc -l | tr -d ' ')" 0
 	is 'sorted by folder, then name' "$(sed -n 1p "$STUB_FZF_OUT" | cut -f 1)" "$(id 10)"
 	is 'no recent marker without history' "$(grep -c '↺' "$STUB_FZF_OUT")" 0
@@ -59,6 +61,14 @@ suite() {
 	contains 'www. is dropped from the host' "$(line_of 10)" ' streaming.example '
 	contains 'columns are aligned' "$(line_of 1)" '  GitHub                      octo-demo                       ● totp  github.com                  dev'
 	contains 'key bar names the enter action' "$(plain <"$STUB_FZF_OUT.args")" ' enter  password'
+	contains 'key bar: field, open, sync' "$(plain <"$STUB_FZF_OUT.args")" ' ^f  field'
+	contains 'key bar: second line on a narrow terminal' "$(plain <"$STUB_FZF_OUT.args")" '
+ ^l  open    ^e  edit    ^r  sync'
+	contains 'notes are marked' "$(line_of 13)" ' note  '
+	contains 'cards are marked' "$(line_of 14)" ' card  '
+	contains 'type column in the header' "$(plain <"$STUB_FZF_OUT.args")" ' TYPE    URL'
+	COLUMNS=160 vp
+	contains 'wide terminal: one line of keys' "$(plain <"$STUB_FZF_OUT.args")" ' ^s  show    ^l  open'
 	contains 'fzf uses sh for its commands' "$(tr '\n' ' ' <"$STUB_FZF_OUT.args")" '--with-shell sh -c '
 
 	# --- recently used first ---
@@ -84,6 +94,15 @@ apple id'
 	contains '-o is shown in the key bar' "$(printf '%s' "$args" | plain)" ' enter  totp'
 	vp -e
 	contains '-e makes enter edit' "$(cat "$STUB_FZF_OUT.args")" 'enter:become("$_VAULTPICK_SELF" __edit {1})'
+	vp -s
+	contains '-s makes enter show the entry in the details' "$(cat "$STUB_FZF_OUT.args")" 'enter:change-preview-window(down,70%,border-top,wrap)+preview("$_VAULTPICK_SELF" __reveal {1})'
+	vp --totp github
+	contains '--totp is -o' "$(cat "$STUB_FZF_OUT.args")" 'enter:transform-footer("$_VAULTPICK_SELF" __copy totp {1})'
+	vp --username
+	contains '--username is -u' "$(cat "$STUB_FZF_OUT.args")" 'enter:transform-footer("$_VAULTPICK_SELF" __copy username {1})'
+	vp --edit
+	contains '--edit is -e' "$(cat "$STUB_FZF_OUT.args")" 'enter:become("$_VAULTPICK_SELF" __edit {1})'
+	contains 'moving on hides the whole entry again' "$(cat "$STUB_FZF_OUT.args")" 'focus:change-preview-window(down,5,border-top,wrap)+change-preview("$_VAULTPICK_SELF" __preview {1})'
 	out=$(vp -h)
 	contains '-h shows the usage' "$out" 'vaultpick [query]'
 	contains '-h shows the whole header' "$out" 'Requires rbw'
@@ -171,6 +190,13 @@ apple id'
 	is 'hostile data: clean preview' "$(printf '%s' "$out" | controls)" 0
 	out=$(RBW_STUB_VAULT="$root/tests/fixtures/hostile.json" NO_COLOR=1 vp __copy password "$(id 1)")
 	is 'hostile data: clean status line' "$(printf '%s' "$out" | controls)" 0
+	out=$(RBW_STUB_VAULT="$root/tests/fixtures/hostile.json" NO_COLOR=1 vp __reveal "$(id 1)")
+	is 'hostile data: clean whole entry' "$(printf '%s' "$out" | controls)" 0
+	: >"$STUB_OPEN"
+	out=$(RBW_STUB_VAULT="$root/tests/fixtures/hostile.json" NO_COLOR=1 vp __open "$(id 1)")
+	contains 'hostile data: an address with control characters is not opened' "$out" 'no web address'
+	is 'hostile data: nothing opened' "$(cat "$STUB_OPEN")" ''
+	rm -f "$history"
 
 	# --- copying ---
 	out=$(vp __copy password "$(id 1)")
@@ -198,6 +224,82 @@ apple id'
 	is 'non-ASCII values survive' "$(cat "$STUB_CLIP")" 'jäne'
 	contains 'VAULTPICK_CLEAR=0 keeps the value' "$(VAULTPICK_CLEAR=0 vp __copy password "$(id 1)")" 'not cleared automatically'
 
+	# --- notes, cards, TOTP timing ---
+	out=$(vp __copy password "$(id 14)")
+	is 'card: enter copies the number' "$(cat "$STUB_CLIP")" '4111111111111111'
+	contains 'card: the status line says so' "$out" 'CARD NUMBER'
+	out=$(vp __copy password "$(id 13)")
+	is 'note: enter copies the note' "$(cat "$STUB_CLIP")" 'demo-note-alarm
+code changes every spring'
+	contains 'note: the status line says so' "$out" 'NOTE'
+	contains 'card: no username' "$(vp __copy username "$(id 14)")" 'no username in this entry'
+	out=$(STUB_NOW=1000000010 vp __copy totp "$(id 1)")
+	contains 'TOTP: says how long the code is valid' "$out" 'valid for 10 s'
+	: >"$RBW_STUB_LOG"
+	out=$(STUB_NOW=1000000048 vp __copy totp "$(id 1)")
+	contains 'TOTP: a code about to expire is replaced' "$out" 'fresh code, valid for 30 s'
+	is 'TOTP: by asking again' "$(grep -c '^code ' "$RBW_STUB_LOG")" 2
+
+	# --- custom fields ---
+	out=$(vp __fields "$(id 3)")
+	contains 'one field: copied at once' "$out" 'refresh-preview+change-footer:'
+	contains 'one field: named in the status line' "$out" 'PIN'
+	is 'one field: on the clipboard' "$(cat "$STUB_CLIP")" 'demo-pin-0000'
+	contains 'no field: says so' "$(vp __fields "$(id 2)")" 'no custom fields in this entry'
+	is 'several fields: a second list' "$(vp __fields "$(id 1)")" \
+		'execute("$_VAULTPICK_SELF" __pickfield {1})+transform-footer("$_VAULTPICK_SELF" __status)+refresh-preview'
+	vp __pickfield "$(id 1)"
+	is 'second list: the fields with a value' "$(cut -f 2 "$STUB_FZF_OUT" | tr '\n' ',')" 'recovery code,account id,'
+	lacks 'second list: no values' "$(cat "$STUB_FZF_OUT")" 'demo-recovery'
+	contains 'second list: esc leaves nothing behind' "$(vp __status)" 'nothing copied'
+	if [ -n "$real_fzf" ]; then
+		STUB_FZF_REAL="$real_fzf" vp __pickfield "$(id 1)"
+		is 'second list: the picked field is copied' "$(cat "$STUB_CLIP")" 'demo-recovery-1234'
+		out=$(vp __status)
+		contains 'second list: its status line is handed over' "$out" 'recovery code'
+		contains 'second list: and used once' "$(vp __status)" 'nothing copied'
+	fi
+
+	# --- the whole entry (ctrl-s) ---
+	rm -f "$history"
+	out=$(vp __reveal "$(id 1)" | plain)
+	contains 'show: the password' "$out" 'password      demo-pw-github'
+	contains 'show: custom fields' "$out" 'recovery code  demo-recovery-1234'
+	contains 'show: TOTP without the secret' "$out" 'ctrl-o copies the code'
+	lacks 'show: never the TOTP secret' "$out" 'DEMODEMO'
+	contains 'show: says it disappears' "$out" 'shown until you move on'
+	is 'show remembers the entry' "$(sed -n 1p "$history")" "$(id 1)"
+	out=$(vp __reveal "$(id 13)" | plain)
+	contains 'show: a note keeps its lines' "$out" 'notes         demo-note-alarm
+              code changes every spring'
+	contains 'show: a card' "$(vp __reveal "$(id 14)" | plain)" 'security code  123'
+	contains 'show: a locked vault is named' "$(RBW_STUB_LOCKED=1 RBW_STUB_UNLOCK_FAIL=1 vp __reveal "$(id 1)")" 'locked'
+
+	# --- opening the web address (ctrl-l) ---
+	: >"$STUB_OPEN"
+	out=$(vp __open "$(id 1)")
+	contains 'open: the address is opened' "$(cat "$STUB_OPEN")" ' https://github.com/login'
+	contains 'open: the status line says so' "$out" 'OPEN'
+	contains 'open: entry without an address' "$(vp __open "$(id 9)")" 'no web address in this entry'
+	contains 'open: a failing opener is named' "$(STUB_OPEN_FAIL=1 vp __open "$(id 1)")" 'could not open the address'
+	printf '[{"id": "%s", "name": "x", "folder": "", "fields": [], "notes": "", "data": {"username": "", "password": "", "totp": null,
+		"uris": [{"uri": "javascript:alert(1)"}, {"uri": "file:///etc/passwd"}, {"uri": "-x"}, {"uri": "example.org/login"}]}}]' \
+		"$(id 1)" >"$tmp/schemes.json"
+	: >"$STUB_OPEN"
+	RBW_STUB_VAULT="$tmp/schemes.json" vp __open "$(id 1)" >/dev/null
+	is 'open: only http(s), an address without a scheme gets https' "$(cut -d ' ' -f 2- "$STUB_OPEN")" 'https://example.org/login'
+
+	# --- sync (ctrl-r) ---
+	: >"$RBW_STUB_LOG"
+	out=$(vp __sync)
+	contains 'sync: rbw syncs' "$(cat "$RBW_STUB_LOG")" 'sync'
+	contains 'sync: then the list is reloaded' "$out" 'reload("$_VAULTPICK_SELF" __list)+change-footer:'
+	contains 'sync: the status line says so' "$out" 'the list is up to date'
+	out=$(RBW_STUB_SYNC_FAIL=1 vp __sync)
+	contains 'sync: a failure is named' "$out" 'could not sync with the server'
+	lacks 'sync: and the list is kept' "$out" 'reload'
+	is 'sync: the reloaded list' "$(vp __list | wc -l | tr -d ' ')" 14
+
 	# --- the vault locks while the list is open ---
 	: >"$RBW_STUB_LOG"
 	out=$(RBW_STUB_LOCKED=1 vp __preview "$(id 3)" | plain)
@@ -209,9 +311,16 @@ apple id'
 	lacks 'locked vault: not mistaken for an empty entry' "$out" 'no password in this entry'
 	is 'locked vault: clipboard untouched' "$(cat "$STUB_CLIP")" 'before'
 	vp
-	contains 'copying refreshes the preview' "$(cat "$STUB_FZF_OUT.args")" '__copy username {1})+refresh-preview,'
+	contains 'copying hides the whole entry again' "$(cat "$STUB_FZF_OUT.args")" \
+		'__copy username {1})+change-preview-window(down,5,border-top,wrap)+change-preview("$_VAULTPICK_SELF" __preview {1})+refresh-preview,'
 
 	# --- other clipboard tools, and clearing ---
+	out=$(STUB_CLIP="$tmp/clip-osa" VAULTPICK_CLIPBOARD=macos vp __copy password "$(id 3)")
+	is 'macos: copies through osascript' "$(cat "$tmp/clip-osa.flags")" 'osascript concealed'
+	contains 'macos: kept out of the clipboard history' "$out" 'kept out of clipboard history'
+	out=$(STUB_OSA_FAIL=1 STUB_CLIP="$tmp/clip-osa" VAULTPICK_CLIPBOARD=macos vp __copy password "$(id 2)")
+	is 'macos: falls back to pbcopy' "$(cat "$tmp/clip-osa")" 'demo-pw-gitlab'
+	lacks 'macos: and does not claim to hide it' "$out" 'kept out'
 	for tool in wayland xclip xsel macos termux; do
 		STUB_CLIP="$tmp/clip-$tool" VAULTPICK_CLIPBOARD=$tool VAULTPICK_CLEAR=1 vp __copy password "$(id 3)" >/dev/null
 		is "$tool: copies" "$(cat "$tmp/clip-$tool")" 'demo-pw-bank'
@@ -243,6 +352,11 @@ apple id'
 	contains 'check: unlocked' "$out" 'ok    vault is unlocked'
 	contains 'check: clipboard' "$out" 'ok    clipboard: wl-copy, cleared after 45 s, kept out of the clipboard history'
 	contains 'check: TOTP markers' "$out" 'ok    TOTP markers: available'
+	contains 'check: opener' "$out" 'ok    web addresses open with'
+	contains 'check: macOS clipboard' "$(VAULTPICK_CLIPBOARD=macos vp --check)" 'clipboard: pbcopy, cleared after 45 s, kept out of the clipboard history'
+	: >"$RBW_STUB_LOG"
+	vp --check >/dev/null
+	is 'check: rbw config is read once' "$(grep -c '^config' "$RBW_STUB_LOG")" 1
 	contains 'check: verdict' "$out" 'Everything needed is in place.'
 	lacks 'check: says nothing about the account' "$out" 'example.com'
 	out=$(STUB_FZF_VERSION=0.44.0 vp -c)
@@ -283,9 +397,24 @@ apple id'
 	contains 'preview: name and user' "$out" 'Example Bank  1234567  finance  ● totp'
 	contains 'preview: every URL' "$out" 'https://www.example.com/bank'
 	lacks 'preview: no secrets' "$out" 'demo-pw'
-	contains 'show prints the entry' "$(vp __show "$(id 8)")" 'Username: jane'
-	is 'show remembers the entry' "$(sed -n 1p "$history")" "$(id 8)"
 	contains 'edit hands over to rbw' "$(vp __edit "$(id 7)")" 'would edit Home router'
+
+	# --- shell completions ---
+	contains 'completions: bash' "$(vp --completions bash)" 'complete -F _vaultpick vaultpick'
+	if command -v bash >/dev/null 2>&1; then
+		vp --completions bash | bash -n
+		is 'completions: bash parses' "$?" 0
+	fi
+	if command -v zsh >/dev/null 2>&1; then
+		vp --completions zsh | zsh -n
+		is 'completions: zsh parses' "$?" 0
+	fi
+	if command -v fish >/dev/null 2>&1; then
+		vp --completions fish | fish -n
+		is 'completions: fish parses' "$?" 0
+	fi
+	vp --completions tcsh 2>/dev/null
+	is 'completions: an unknown shell is rejected' "$?" 1
 
 	# --- the real fzf accepts our options (themes, binds, layout) ---
 	if [ -n "$real_fzf" ] && "$real_fzf" --version | awk -F '[. ]' '{ exit !($1 > 0 || $2 >= 63) }'; then
@@ -330,6 +459,9 @@ if [ -n "${CI:-}" ] && [ "$(uname -s)" = Darwin ]; then
 		out=$(VAULTPICK_CLEAR=2 sh "$root/vaultpick" __copy password "$(id 1)")
 		contains 'real pbcopy: status line' "$out" 'clears in 2 s'
 		is 'real pbcopy: copies' "$(pbpaste)" 'demo-pw-github'
+		types=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.types).join(" ")')
+		contains 'real pbcopy: marked for clipboard managers' "$types" 'org.nspasteboard.ConcealedType'
+		contains 'real pbcopy: status line says so' "$out" 'kept out of clipboard history'
 		sleep 4
 		is 'real pbcopy: cleared after the timeout' "$(pbpaste)" ''
 		rm -rf "$tmp"
